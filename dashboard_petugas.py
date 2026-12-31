@@ -1037,7 +1037,7 @@ with tab_sls:
         "banyaknya SLS unik yang ditangani pencacah tersebut di desa terkait."
     )
 
-    required_sls_cols = ["nmdesa", "nmsls", "nama_pcl", "total_data"]
+    required_sls_cols = ["nmkec", "nmdesa", "nmsls", "nama_pcl", "total_data"]
     missing_sls_cols = [c for c in required_sls_cols if c not in df.columns]
 
     if missing_sls_cols:
@@ -1046,9 +1046,34 @@ with tab_sls:
             + ", ".join(missing_sls_cols)
         )
     else:
+        # Urutan kecamatan mengikuti daftar resmi yang diminta.
+        urutan_kecamatan = [
+            "[010] NANGAPANDA",
+            "[011] PULAU ENDE",
+            "[012] MAUKARO",
+            "[020] ENDE",
+            "[030] ENDE SELATAN",
+            "[031] ENDE TIMUR",
+            "[032] ENDE TENGAH",
+            "[033] ENDE UTARA",
+            "[040] NDONA",
+            "[041] NDONA TIMUR",
+            "[050] WOLOWARU",
+            "[051] WOLOJITA",
+            "[052] LIO TIMUR",
+            "[053] KELIMUTU",
+            "[054] NDORI",
+            "[060] MAUROLE",
+            "[061] KOTABARU",
+            "[062] DETUKELI",
+            "[063] LEPEMBUSU KELISOKE",
+            "[070] DETUSOKO",
+            "[071] WEWARIA",
+        ]
+
         # Kunci wilayah mencegah desa bernama sama di kecamatan berbeda
         # digabung menjadi satu kelompok.
-        village_keys = [c for c in ["nmkec", "nmdesa"] if c in df.columns]
+        village_keys = ["nmkec", "nmdesa"]
         group_keys = village_keys + ["nama_pcl"]
 
         # Agregasi per pencacah pada masing-masing desa.
@@ -1078,14 +1103,52 @@ with tab_sls:
         else:
             per_pcl_desa["nama_pml"] = "-"
 
-        # Susun kolom dengan pola tabel Kinerja Pencacah.
-        display_cols = village_keys + ["nama_pcl", "nama_pml",
-                                       "Total Muatan", "Jumlah SLS"]
-        per_pcl_desa = per_pcl_desa[display_cols].sort_values(
-            village_keys + ["Total Muatan", "nama_pcl"],
-            ascending=[True] * len(village_keys) + [False, True],
-            kind="stable",
-        ).reset_index(drop=True)
+        # Petakan kecamatan berdasarkan daftar urutan di atas.
+        # Mendukung nilai kecamatan yang berisi kode dan nama,
+        # maupun yang hanya berisi nama kecamatan.
+        urutan_kecamatan_map = {
+            nama.split("] ", 1)[1]: i
+            for i, nama in enumerate(urutan_kecamatan)
+        }
+
+        def kunci_urutan_kecamatan(nilai):
+            teks = str(nilai).strip().upper()
+            for nama, urutan in urutan_kecamatan_map.items():
+                if teks == nama or teks.endswith("] " + nama):
+                    return urutan
+            return len(urutan_kecamatan_map)
+
+        per_pcl_desa["_urutan_kecamatan"] = (
+            per_pcl_desa["nmkec"].apply(kunci_urutan_kecamatan)
+        )
+        per_pcl_desa["_nama_pcl_sort"] = (
+            per_pcl_desa["nama_pcl"].fillna("").astype(str).str.strip().str.upper()
+        )
+
+        # Urutan akhir: kecamatan sesuai daftar, kemudian Nama PCL A-Z.
+        per_pcl_desa = (
+            per_pcl_desa
+            .sort_values(
+                ["_urutan_kecamatan", "_nama_pcl_sort", "nmdesa"],
+                ascending=True,
+                kind="stable",
+            )
+            .reset_index(drop=True)
+        )
+
+        # Susun kolom sesuai urutan yang diminta dan tambahkan nomor urut.
+        per_pcl_desa.insert(0, "No", range(1, len(per_pcl_desa) + 1))
+        per_pcl_desa = per_pcl_desa[
+            [
+                "No",
+                "nama_pml",
+                "nama_pcl",
+                "nmkec",
+                "nmdesa",
+                "Jumlah SLS",
+                "Total Muatan",
+            ]
+        ]
 
         # Ringkasan mengikuti cakupan data yang sedang aktif pada filter.
         s1, s2, s3 = st.columns(3)
@@ -1104,10 +1167,10 @@ with tab_sls:
 
         st.markdown("#### Detail Tabel Per Pencacah di Desa")
         display_labels = {
-            "nmkec": "Kecamatan",
-            "nmdesa": "Desa",
-            "nama_pcl": "Nama Pencacah",
-            "nama_pml": "Nama Pengawas",
+            "nama_pml": "Nama PML",
+            "nama_pcl": "Nama PCL",
+            "nmkec": "KECAMATAN",
+            "nmdesa": "DESA/KELURAHAN",
         }
         per_pcl_desa_view = per_pcl_desa.rename(columns=display_labels)
 
