@@ -1029,14 +1029,15 @@ with tab_raw:
 # TAB 7 — Per SLS
 # ══════════════════════════════════════════════════════════════════════════════
 with tab_sls:
-    st.subheader("Rekap Muatan per SLS")
+    st.subheader("Rekap Muatan dan Jumlah SLS per Pencacah di Desa")
     st.caption(
-        "Tabel menampilkan muatan setiap SLS serta total muatan dan jumlah SLS "
-        "pada desa/kelurahan yang sama. Perhitungan mengikuti filter Kecamatan "
-        "dan Pencacah yang sedang aktif."
+        "Setiap baris menunjukkan rekap seorang pencacah pada satu desa. "
+        "Total Muatan merupakan penjumlahan total_data dari SLS yang ditangani "
+        "pencacah tersebut di desa terkait, sedangkan Jumlah SLS merupakan "
+        "banyaknya SLS unik yang ditangani pencacah tersebut di desa terkait."
     )
 
-    required_sls_cols = ["nmdesa", "nmsls", "total_data"]
+    required_sls_cols = ["nmdesa", "nmsls", "nama_pcl", "total_data"]
     missing_sls_cols = [c for c in required_sls_cols if c not in df.columns]
 
     if missing_sls_cols:
@@ -1045,71 +1046,93 @@ with tab_sls:
             + ", ".join(missing_sls_cols)
         )
     else:
-        # Gunakan nama kecamatan sebagai bagian kunci agar nama desa yang sama
-        # di kecamatan berbeda tidak tergabung menjadi satu kelompok.
+        # Kunci wilayah mencegah desa bernama sama di kecamatan berbeda
+        # digabung menjadi satu kelompok.
         village_keys = [c for c in ["nmkec", "nmdesa"] if c in df.columns]
-        sls_keys = village_keys + ["nmsls"]
+        group_keys = village_keys + ["nama_pcl"]
 
-        # Agregasi pertama dilakukan pada tingkat SLS. Ini mencegah satu SLS
-        # dihitung lebih dari sekali apabila terdapat beberapa baris sumber.
-        per_sls = (
-            df.groupby(sls_keys, dropna=False, as_index=False)
-              .agg(**{"Total Muatan per SLS": ("total_data", "sum")})
+        # Agregasi per pencacah pada masing-masing desa.
+        agg_dict = {
+            "Total Muatan": ("total_data", "sum"),
+            "Jumlah SLS": ("nmsls", "nunique"),
+        }
+        per_pcl_desa = (
+            df.groupby(group_keys, dropna=False, as_index=False)
+              .agg(**agg_dict)
         )
 
-        # Ringkasan tingkat desa dihitung dari hasil agregasi SLS, bukan dari
-        # jumlah baris mentah. SLS kosong tidak dihitung sebagai SLS tersendiri.
-        village_summary = (
-            per_sls.groupby(village_keys, dropna=False, as_index=False)
-                   .agg(**{
-                       "Total Muatan per Desa": ("Total Muatan per SLS", "sum"),
-                       "Jumlah SLS per Desa": ("nmsls", "nunique"),
-                   })
-        )
+        # Tambahkan nama pengawas yang berpasangan dengan pencacah pada desa
+        # tersebut. Jika terdapat lebih dari satu nama pengawas, tampilkan
+        # seluruh nama unik agar informasi tidak hilang.
+        if "nama_pml" in df.columns:
+            pml_map = (
+                df.groupby(group_keys, dropna=False)["nama_pml"]
+                  .agg(lambda x: ", ".join(
+                      sorted(x.dropna().astype(str).unique())
+                  ))
+                  .reset_index()
+            )
+            per_pcl_desa = per_pcl_desa.merge(
+                pml_map, on=group_keys, how="left"
+            )
+        else:
+            per_pcl_desa["nama_pml"] = "-"
 
-        per_sls = per_sls.merge(village_summary, on=village_keys, how="left")
-        per_sls = per_sls.sort_values(
-            village_keys + ["nmsls"], kind="stable", na_position="last"
+        # Susun kolom dengan pola tabel Kinerja Pencacah.
+        display_cols = village_keys + ["nama_pcl", "nama_pml",
+                                       "Total Muatan", "Jumlah SLS"]
+        per_pcl_desa = per_pcl_desa[display_cols].sort_values(
+            village_keys + ["Total Muatan", "nama_pcl"],
+            ascending=[True] * len(village_keys) + [False, True],
+            kind="stable",
         ).reset_index(drop=True)
 
-        # Susun kolom agar informasi wilayah dan ringkasan desa mudah dibaca.
-        display_cols = village_keys + [
-            "nmsls", "Total Muatan per SLS",
-            "Total Muatan per Desa", "Jumlah SLS per Desa",
-        ]
-        per_sls_view = per_sls[display_cols].rename(columns={
+        # Ringkasan mengikuti cakupan data yang sedang aktif pada filter.
+        s1, s2, s3 = st.columns(3)
+        s1.metric(
+            "Jumlah Kombinasi Pencacah-Desa",
+            f"{len(per_pcl_desa):,}"
+        )
+        s2.metric(
+            "Jumlah SLS",
+            f"{int(df['nmsls'].nunique()):,}"
+        )
+        s3.metric(
+            "Total Muatan",
+            f"{int(df['total_data'].sum()):,}"
+        )
+
+        st.markdown("#### Detail Tabel Per Pencacah di Desa")
+        display_labels = {
             "nmkec": "Kecamatan",
             "nmdesa": "Desa",
-            "nmsls": "SLS",
-        })
-
-        s1, s2, s3 = st.columns(3)
-        s1.metric("Jumlah Desa", f"{village_summary.shape[0]:,}")
-        s2.metric("Jumlah SLS", f"{int(per_sls['nmsls'].nunique()):,}")
-        s3.metric("Total Muatan", f"{int(per_sls['Total Muatan per SLS'].sum()):,}")
+            "nama_pcl": "Nama Pencacah",
+            "nama_pml": "Nama Pengawas",
+        }
+        per_pcl_desa_view = per_pcl_desa.rename(columns=display_labels)
 
         st.dataframe(
-            per_sls_view,
+            per_pcl_desa_view,
             use_container_width=True,
             hide_index=True,
             column_config={
-                "Total Muatan per SLS": st.column_config.NumberColumn(
-                    "Total Muatan per SLS", format="%d"
+                "Total Muatan": st.column_config.NumberColumn(
+                    "Total Muatan", format="%d"
                 ),
-                "Total Muatan per Desa": st.column_config.NumberColumn(
-                    "Total Muatan per Desa", format="%d"
-                ),
-                "Jumlah SLS per Desa": st.column_config.NumberColumn(
-                    "Jumlah SLS per Desa", format="%d"
+                "Jumlah SLS": st.column_config.NumberColumn(
+                    "Jumlah SLS", format="%d"
                 ),
             },
         )
 
         timestamp_sls = datetime.now().strftime("%Y%m%d_%H%M%S")
         st.download_button(
-            label="Download Rekap per SLS (XLSX)",
-            data=to_excel(per_sls_view, sheet_name="Per SLS"),
-            file_name=f"rekap_per_sls_{timestamp_sls}.xlsx",
+            label="Download Rekap Per Pencacah di Desa (XLSX)",
+            data=to_excel(
+                per_pcl_desa_view,
+                sheet_name="Per Pencacah Desa"
+            ),
+            file_name=f"rekap_pencacah_per_desa_{timestamp_sls}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             key="download_per_sls",
         )
